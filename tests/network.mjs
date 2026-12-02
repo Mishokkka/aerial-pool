@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import fs from 'node:fs';
+
+const root = new URL('../', import.meta.url);
+const manifest = JSON.parse(fs.readFileSync(new URL('module.json', root), 'utf8'));
+
+function loadModuleIntoEnv(env) {
+  const mods = {};
+  env.__mods = mods;
+  const files = [
+    'scripts/table-geometry.js',
+    'scripts/physics.js',
+    'scripts/animation.js',
+    'scripts/rules.js',
+    'scripts/audio.js',
+    'scripts/renderer.js'
+  ];
+  for (const file of files) {
+    let code = fs.readFileSync(new URL(file, root), 'utf8');
+    const exports = [];
+    const reExports = [];
+    code = code
+      .replace(/^import\s+[\s\S]*?from\s+['"](\.[^'"]+)['"];\r?\n?/gm, '')
+      .replace(/^export\s*\{([\s\S]*?)\}\s*from\s+['"](\.[^'"]+)['"];\r?\n?/gm, (_m, names, spec) => {
+        for (const item of names.split(',').map(s => s.trim()).filter(Boolean)) reExports.push([spec, item]);
+        return '';
+      })
+      .replace(/^export\s+(const|let|var|function|class)\s+([A-Za-z0-9_$]+)/gm, (_m, kw, name) => {
+        exports.push(name);
+        return `${kw} ${name}`;
+      });
+    const rePart = reExports.map(([spec, name]) => `${name}: __mods['${spec}'].${name}`).join(', ');
+    const wrapped = `(() => {\n${code}\nreturn Object.assign({${exports.join(', ')}}, {${rePart}});\n})()`;
+    const exported = vm.runInContext(wrapped, env);
+    mods[`./${file.replace('scripts/', '')}`] = exported;
+    Object.assign(env, exported);
+  }
+  const mainCode = fs.readFileSync(new URL('scripts/main.js', root), 'utf8')
+    .replace(/^import\s+[\s\S]*?from\s+['"](\.[^'"]+)['"];\r?\n?/gm, '');
+  vm.runInContext(mainCode, env);
+}
+
+const users = [
+  { id: 'gm', name: 'ГМ', isGM: true, active: true },
+  { id: 'p2', name: 'Второй', isGM: false, active: true },
+  { id: 'observer', name: 'Зритель', isGM: false, active: true }
+];
+const fresh = () => ({ revision: 0, tables: {} });
+
+function makeNetwork() {
+  const stored = { worldState: fresh() };
+  const events = new Map();
+  const settingsListeners = new Set();
+  let nextId = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function makeClient(user) {
+    const hooks = {};
+    const module = {};
+    const localSettings = new Map();
+    const game = {
+      user,
+      users: { activeGM: users[0], get: id => users.find(x => x.id === id) },
+      modules: { get: () => module },
+      settings: {
+        register: (_id, key, config) => {
+          if (key === 'worldState') settingsListeners.add(config.onChange);
+          else if (!localSettings.has(key)) localSettings.set(key, config.default);
+        },
+        get: (_, key) => key === 'worldState' ? stored.worldState : localSettings.get(key),
+        set: async (_, key, val) => {
+          if (key === 'worldState') {
+            stored.worldState = structuredClone(val);
+            for (const cb of settingsListeners) queueMicrotask(() => cb(structuredClone(val)));
+          } else {
+            localSettings.set(key, val);
+          }
+        }
+      },
+      keybindings: { register: () => {} },
+      socket: {
+        on: (channel, fn) => events.set(`${channel}/${user.id}`, fn),
+        emit: (channel, data) => {
+          for (const [key, callback] of events) {
+            if (key.startsWith(`${channel}/`) && !key.endsWith('/' + user.id)) {
+              queueMicrotask(() => callback(structuredClone(data)));
+            }
+          }
+        }
+      }
+    };
+    class FakeApp {
+      constructor() { this.rendered = false; this.tableId = null; }
+      render() { return Promise.resolve(this); }
+      _onRender() {}
+      _onClose() {}
+    }
+    const context = vm.createContext({
+      game, structuredClone, console, performance, setTimeout, clearTimeout, window: {},
+      requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+      Hooks: { once: (key, fn) => (hooks[key] ??= []).push(fn), on: (key, fn) => (hooks[key] ??= []).push(fn) },
+      ui: { notifications: { warn: () => {}, info: () => {}, error: m => { throw new Error(m); } } },
+      foundry: {
+        applications: { api: { ApplicationV2: FakeApp, DialogV2: { prompt: async () => null, confirm: async () => true } } },
+        utils: { randomID: () => `t${++nextId}` }
+      }
+    });
+    loadModuleIntoEnv(context);
+    hooks.init.forEach(fn => fn());
+    hooks.ready.forEach(fn => fn());
+    return context;
+  }
+
+  const get = (context, code) => vm.runInContext(code, context);
+  return { makeClient, get, stored, sleep };
+}
+
+test('манифест регистрирует socket namespace v2.0.0 для Foundry v13', () => {
+  assert.equal(manifest.version, '2.0.0');
+  assert.equal(manifest.socket, true);
+  assert.equal(manifest.compatibility.minimum, '13');
+});
+
+test('три клиента: стол, игра, живой aim не меняет worldState, удаление стола возвращает зрителя в лобби', async () => {
+  const { makeClient, get, stored, sleep } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+  const observer = makeClient(users[2]);
+
+  await get(p2, `manager.action('create', { title: 'Партия игрока' })`);
+  await sleep(10);
+  const id = Object.keys(stored.worldState.tables)[0];
+  assert.ok(id);
+  assert.deepEqual(stored.worldState.tables[id].seats, ['p2', null]);
+  assert.equal(get(observer, 'manager.state.revision'), 1);
+
+  await get(observer, `manager.action('seat', { tableId: '${id}' })`);
+  await sleep(10);
+  await get(gm, `manager.action('start', { tableId: '${id}' })`);
+  await sleep(10);
+  assert.equal(stored.worldState.tables[id].status, 'playing');
+
+  // Observer opens table and watches live aim from shooter p2.
+  get(observer, `manager.open('${id}')`);
+  get(observer, `manager.app.rendered = true; manager.app.draw = () => {};`);
+  const revBeforeAim = stored.worldState.revision;
+  get(p2, `manager.broadcastAim('${id}', { angle: 1.25, pull: 44 }, { force: true })`);
+  await sleep(10);
+  assert.equal(stored.worldState.revision, revBeforeAim, 'Live aim must not bump revision or persist worldState');
+  assert.equal(get(observer, 'manager.app.remoteAim.angle'), 1.25);
+  assert.equal(get(observer, 'manager.app.remoteAim.pull'), 44);
+
+  await get(p2, `manager.action('shot', { tableId: '${id}', shot: { angle: 0, power: 70, english: 0, follow: 0 } })`);
+  await sleep(20);
+  assert.equal(stored.worldState.tables[id].shotCount, 1);
+  assert.equal(get(observer, 'manager.state.revision'), stored.worldState.revision);
+
+  await get(gm, `manager.action('remove', { tableId: '${id}' })`);
+  await sleep(10);
+  assert.equal(get(observer, 'manager.app.tableId'), null);
+  for (const c of [gm, p2, observer]) {
+    assert.equal(get(c, `Object.keys(manager.state.tables).length`), 0);
+    assert.equal(get(c, `manager.state.revision`), stored.worldState.revision);
+  }
+});
+
+test('тренировка: одиночный стол запускается сразу и поддерживает rerack', async () => {
+  const { makeClient, get, stored, sleep } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+
+  await get(p2, `manager.action('create', { title: 'Разминка', mode: 'practice' })`);
+  await sleep(10);
+  const id = Object.keys(stored.worldState.tables)[0];
+  assert.equal(stored.worldState.tables[id].mode, 'practice');
+  assert.equal(stored.worldState.tables[id].status, 'playing');
+  await assert.rejects(() => get(gm, `manager.action('seat', { tableId: '${id}' })`), /один игрок/);
+  await get(p2, `manager.action('rerack', { tableId: '${id}' })`);
+  await sleep(10);
+  assert.equal(stored.worldState.tables[id].shotCount, 0);
+});
+
+test('ошибочная клиентская команда получает явный отказ от ГМа', async () => {
+  const { makeClient, get } = makeNetwork();
+  makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+  await assert.rejects(() => get(p2, `manager.action('seat', { tableId: 'nonexistent' })`), /Стол не найден/);
+});

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Aerial Pool v2 UI Harness</title>
+  <link rel="stylesheet" href="../styles/pool.css">
+  <style>
+    body { background: #0c1215; margin: 0; padding: 18px; font-family: Inter, Arial, sans-serif; color: #eef2ea; }
+    .aerial-pool-window { max-width: 1120px; height: 710px; margin: auto; display: flex; flex-direction: column; border: 1px solid #2e4245; border-radius: 10px; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55); overflow: hidden; }
+    .window-content { flex: 1 1 auto; min-height: 0; }
+  </style>
+</head>
+<body>
+  <div id="mock" class="aerial-pool-window">
+    <div class="window-content" id="mock-content"></div>
+  </div>
+  <script type="module">
+    const events = {};
+    window.Hooks = {
+      once: (k, f) => (events[k] ??= []).push(f),
+      on: (k, f) => (events[k] ??= []).push(f),
+      run: (k, ...args) => events[k]?.forEach(f => f(...args))
+    };
+    const store = new Map();
+    const onChangeMap = new Map();
+    const users = [
+      { id: 'gm', name: 'Капитан Изуавера', isGM: true, active: true, color: '#56b593' },
+      { id: 'guest', name: 'Господин Равард', isGM: false, active: true, color: '#e2b86d' }
+    ];
+    const lookup = id => users.find(u => u.id === id);
+    const modules = new Map([['aerial-pool', {}]]);
+    const listeners = {};
+    window.ui = { notifications: { info: console.info, warn: console.warn, error: console.error } };
+    window.ChatMessage = { create: async data => { console.info('Chat invite:', data); } };
+    window.game = {
+      user: users[0],
+      users: { activeGM: users[0], get: lookup },
+      modules: { get: id => modules.get(id) },
+      settings: {
+        register: (_id, key, opts) => {
+          if (!store.has(key)) store.set(key, opts.default);
+          if (opts.onChange) onChangeMap.set(key, opts.onChange);
+        },
+        get: (_id, key) => store.get(key),
+        set: async (_id, key, v) => {
+          store.set(key, v);
+          onChangeMap.get(key)?.(v);
+        }
+      },
+      keybindings: { register: () => {} },
+      socket: { on: (n, f) => { listeners[n] = f; }, emit: () => {} }
+    };
+    class App {
+      constructor() {
+        this.element = document.getElementById('mock-content');
+        this.rendered = false;
+      }
+      async render() {
+        const result = await this._renderHTML();
+        this._replaceHTML(result, this.element);
+        this.rendered = true;
+        this._onRender({}, {});
+        return this;
+      }
+      _onRender() {}
+      _onClose() { this.rendered = false; }
+    }
+    const DialogV2 = {
+      prompt: async opts => opts.ok.callback(null, { form: { elements: { tableName: { value: 'Клубный матч' } } } }),
+      confirm: async () => true
+    };
+    window.foundry = {
+      applications: { api: { ApplicationV2: App, DialogV2 } },
+      utils: { randomID: () => Math.random().toString(36).slice(2, 14) },
+      audio: {
+        AudioHelper: {
+          play: opts => {
+            window.mockSounds = window.mockSounds || [];
+            window.mockSounds.push(opts);
+          }
+        }
+      }
+    };
+    window.onerror = e => { document.body.dataset.error = String(e); };
+    window.addEventListener('unhandledrejection', e => { document.body.dataset.error = String(e.reason); });
+    await import('../scripts/main.js');
+    Hooks.run('init');
+    Hooks.run('ready');
+    const api = modules.get('aerial-pool').api;
+    api.open();
+    window.testControls = { api, game, users, store, socketReceive: data => listeners['module.aerial-pool']?.(data) };
+  </script>
+</body>
+</html>
