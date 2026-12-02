@@ -40,15 +40,22 @@ function loadBundle(env) {
 }
 
 const strokeColors = [];
+const transforms = [];
 const ctx = {
   canvas: {},
+  globalAlpha: 1,
   set strokeStyle(v) { strokeColors.push(v); },
   get strokeStyle() { return strokeColors.at(-1); },
   createLinearGradient: () => ({ addColorStop() {} }),
   createRadialGradient: () => ({ addColorStop() {} }),
   save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, stroke() {}, fill() {},
   moveTo() {}, lineTo() {}, ellipse() {}, arc() {}, rect() {}, strokeRect() {}, fillRect() {},
-  clearRect() {}, roundRect() {}, setLineDash() {}, translate() {}, scale() {}, fillText() {}, setTransform() {}
+  clearRect() {}, roundRect() {}, setLineDash() {}, translate() {}, scale() {}, fillText() {},
+  setTransform() {},
+  transform(...args) {
+    assert.ok(args.every(Number.isFinite), 'Canvas transform has non-finite values');
+    transforms.push(args);
+  }
 };
 
 const hooks = {};
@@ -94,7 +101,11 @@ const run = (fn, ...args) => { env.__args = args; return vm.runInContext(`${fn}(
 test('Canvas прорисовывает 4 темы сукна, прицел (вкл/запрет), 3D-вращение, биток с руки, удалённый кий и лузы', () => {
   const balls = [{ id: 0, x: 200, y: 250, pocketed: false }, { id: 2, x: 370, y: 262, pocketed: false }, { id: 10, x: 500, y: 262, pocketed: false }];
   const rotations = run('createBallRotations');
-  run('advanceBallRotations', rotations, balls, [{ id: 0, x: 215, y: 250, pocketed: false }, balls[1], balls[2]], 12.2, 0.2);
+  run('advanceBallRotations', rotations, balls, [
+    { id: 0, x: 215, y: 250, pocketed: false },
+    { id: 2, x: 382, y: 266, pocketed: false },
+    { id: 10, x: 508, y: 254, pocketed: false }
+  ], 12.2, 0.2, { x: 2, y: 0 });
 
   for (const feltTheme of ['emerald', 'tournament', 'burgundy', 'slate']) {
     assert.doesNotThrow(() => run('drawScene', ctx, balls, {
@@ -107,10 +118,32 @@ test('Canvas прорисовывает 4 темы сукна, прицел (в�
 
   // Illegal target ball draws forbidden marker (#ff6578)
   strokeColors.length = 0;
+  transforms.length = 0;
   run('drawScene', ctx, balls, {
-    aim: true, showGuides: true, angle: 0.05, power: 70, legalTargets: [10], pocketFX: []
+    aim: true, showGuides: true, angle: 0.05, power: 70, legalTargets: [10], ballRotations: rotations, pocketFX: []
   });
   assert.ok(strokeColors.includes('#ff6578'), 'Прицел в чужой шар должен рисовать красный знак запрета');
+  assert.ok(transforms.some(m => Math.abs(m[0] - 1) > 1e-4 || Math.abs(m[1]) > 1e-4 || Math.abs(m[2]) > 1e-4),
+    'Rolled numbered balls must project digits with non-identity 3D transforms');
+
+  // Extreme oblique / end-on stripe cap orientation (-r < nz < r horizon clip) & 6/9 disc rendering
+  transforms.length = 0;
+  const tilted = new Map([[6, [0.9, 0.2, 0.387, -0.2, 0.979, 0.02, -0.375, -0.095, 0.922]], [12, [1, 0, 0, 0, 0, 1, 0, -1, 0]]]);
+  assert.doesNotThrow(() => run('drawScene', ctx, [
+    { id: 0, x: 200, y: 250, pocketed: false },
+    { id: 6, x: 340, y: 250, pocketed: false },
+    { id: 12, x: 460, y: 250, pocketed: false }
+  ], { aim: false, ballRotations: tilted, pocketFX: [] }));
+  assert.ok(transforms.length >= 1);
+
+  // Foundry v13 Color object (with .css) formats userBadgeHTML without corrupting CSS color.
+  const origGet = env.game.users.get;
+  env.game.users.get = id => (id === 'p9'
+    ? { id: 'p9', name: 'Anya', color: { css: '#e07a5f', toString() { return '#e07a5f'; } } }
+    : origGet(id));
+  const badgeHtml = vm.runInContext(`new PoolWindow().userBadgeHTML('p9', 0)`, env);
+  assert.match(badgeHtml, /--avatar-bg:#e07a5f/);
+  env.game.users.get = origGet;
 
   // Remote live aim + remote cuePos
   assert.doesNotThrow(() => run('drawScene', ctx, balls, {

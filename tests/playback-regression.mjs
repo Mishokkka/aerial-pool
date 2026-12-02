@@ -55,7 +55,7 @@ function setup() {
       drawings.circles.push([x, y, r]);
     },
     rect() {}, strokeRect() {}, fillRect() {}, clearRect() {}, roundRect() {},
-    setLineDash() {}, translate() {}, scale() {}, fillText() {}, setTransform() {}
+    setLineDash() {}, translate() {}, scale() {}, fillText() {}, setTransform() {}, transform() {}
   };
   const callbacks = [];
   const errors = [];

@@ -100,7 +100,7 @@ function makeNetwork() {
     const context = vm.createContext({
       game, structuredClone, console, performance, setTimeout, clearTimeout, window: {},
       requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
-      Hooks: { once: (key, fn) => (hooks[key] ??= []).push(fn), on: (key, fn) => (hooks[key] ??= []).push(fn) },
+      Hooks: { once: (key, fn) => (hooks[key] ??= []).push(fn), on: (key, fn) => (hooks[key] ??= []).push(fn), events: hooks },
       ui: { notifications: { warn: () => {}, info: () => {}, error: m => { throw new Error(m); } } },
       foundry: {
         applications: { api: { ApplicationV2: FakeApp, DialogV2: { prompt: async () => null, confirm: async () => true } } },
@@ -259,4 +259,35 @@ test('commit откатывает или восстанавливает сост
   assert.equal(get(gm, `manager.state.tables['${id}'].balls.find(b => b.id === 0).x`), cueBeforeX);
   assert.equal(get(p2, `manager.state.tables['${id}'].shotCount`), 0);
   assert.equal(get(p2, 'manager.state.revision'), get(gm, 'manager.state.revision'));
+});
+
+test('userConnected очищает presence при отключении и fast-fails при разорванном сокете', async () => {
+  const { makeClient, get, sleep } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+  const observer = makeClient(users[2]);
+
+  await get(p2, `manager.action('create', { title: 'Наблюдение' })`);
+  await sleep(10);
+  const id = get(gm, 'Object.keys(manager.state.tables)[0]');
+  get(observer, `manager.open('${id}')`);
+  await sleep(10);
+  assert.equal(get(gm, `manager.watchers('${id}')`), 1);
+
+  // Fire Foundry v13 userConnected(user, false) on disconnect: prunes presence without state churn.
+  assert.equal(get(gm, `manager.presence.get('${id}')?.has('observer')`), true);
+  get(gm, `
+    globalThis.__gmEmits = [];
+    const origEmit = game.socket.emit;
+    game.socket.emit = (ch, data) => { globalThis.__gmEmits.push(data); return origEmit(ch, data); };
+    for (const fn of Hooks.events.userConnected ?? []) fn(game.users.get('observer'), false);
+  `);
+  assert.equal(get(gm, `manager.presence.get('${id}')?.has('observer')`), false);
+  assert.equal(get(gm, `manager.watchers('${id}')`), 0);
+  assert.equal(get(gm, `globalThis.__gmEmits.length`), 0);
+
+  // When socket is disconnected, player action rejects fast instead of waiting 9s timeout.
+  get(p2, `game.socket.connected = false;`);
+  await assert.rejects(() => get(p2, `manager.action('seat', { tableId: '${id}' })`), /Нет соединения/);
+  get(p2, `game.socket.connected = true;`);
 });

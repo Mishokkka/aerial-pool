@@ -28,6 +28,14 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, s => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[s]));
 
+function userColorCss(user, fallback) {
+  const raw = typeof user?.color === 'string'
+    ? user.color
+    : (user?.color?.css ?? user?.color?.toString?.());
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  return value || fallback;
+}
+
 function getSetting(key, fallback) {
   try {
     const value = game?.settings?.get?.(ID, key);
@@ -82,9 +90,24 @@ class PoolManager {
   async init() {
     game.socket?.on?.(CHANNEL, (data, senderId, ...extra) => this.onSocket(data, senderId, ...extra));
     if (!this.isHost) this.requestSync();
-    Hooks.on?.('userConnected', () => {
-      if (this.isHost) this.emit({ type: 'state', hostId: game.user.id, state: this.state });
-      else this.requestSync();
+    Hooks.on?.('userConnected', (user, connected) => {
+      if (connected === false) {
+        if (user?.id) {
+          for (const set of this.presence.values()) set.delete(user.id);
+        }
+        if (this.app?.rendered && !this.app.anim) this.app.refresh();
+        return;
+      }
+      if (this.isHost) {
+        if (user?.id && user.id !== game.user?.id) {
+          this.emit({ type: 'state', hostId: game.user.id, target: user.id, state: this.state });
+        } else if (!user?.id) {
+          this.emit({ type: 'state', hostId: game.user.id, state: this.state });
+        }
+      } else {
+        this.requestSync();
+      }
+      if (this.app?.rendered && !this.app.anim) this.app.refresh();
     });
   }
 
@@ -94,7 +117,9 @@ class PoolManager {
   }
 
   emit(data) {
+    if (game.socket?.connected === false) return false;
     game.socket?.emit?.(CHANNEL, data);
+    return true;
   }
 
   requestSync() {
@@ -133,6 +158,9 @@ class PoolManager {
     const request = { type: 'request', userId: game.user.id, action, payload };
     if (this.isHost) return this.enqueue(request);
     if (!this.hostAvailable) throw new Error('Для изменений нужен подключённый ГМ');
+    if (game.socket?.connected === false) {
+      throw new Error('Нет соединения с сервером Foundry. Проверьте подключение.');
+    }
     const requestId = foundry.utils.randomID(16);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -285,7 +313,8 @@ class PoolManager {
       duration: shot.duration,
       shotAngle: shot.shotAngle,
       shotPull: shot.shotPull,
-      english: shot.english
+      english: shot.english,
+      follow: shot.follow
     };
     this.emit(event);
     this.app?.playShot(event);
@@ -406,7 +435,8 @@ class PoolManager {
         duration: physics.duration,
         shotAngle: Number(shot.angle),
         shotPull: Number(payload.pull) || 0,
-        english: Number(shot.english) || 0
+        english: Number(shot.english) || 0,
+        follow: Number(shot.follow) || 0
       });
       return;
     } else {
@@ -447,8 +477,8 @@ const WINDOW = foundry.applications.api.ApplicationV2;
 class PoolWindow extends WINDOW {
   static DEFAULT_OPTIONS = {
     id: 'aerial-pool-window',
-    classes: ['aerial-pool-window'],
-    window: { title: 'Бильярд · 8 Ball Pool', icon: 'fa-solid fa-billiards', resizable: true },
+    classes: ['aerial-pool-window', 'themed', 'theme-dark'],
+    window: { title: 'Бильярд · 8 Ball Pool', icon: 'fa-solid fa-pool-8-ball', resizable: true },
     position: { width: 1120, height: 710 }
   };
 
@@ -801,6 +831,7 @@ class PoolWindow extends WINDOW {
       this.clearRemoteAim();
     }
     const table = manager?.state?.tables?.[this.tableId];
+    if (table?.shotCount === 0) this.rotations = createBallRotations();
     const key = table?.ballInHand && table.mode !== 'practice' && this.currentPlayer(table)
       ? `${table.id}/${table.shotCount}/${table.shooter}`
       : null;
@@ -815,7 +846,7 @@ class PoolWindow extends WINDOW {
     this.audio.playPhysicsEvent(event);
   }
 
-  playShot({ tableId, frames, events = [], duration, shotAngle = this.angle, shotPull = 0, english = 0 }) {
+  playShot({ tableId, frames, events = [], duration, shotAngle = this.angle, shotPull = 0, english = 0, follow = 0 }) {
     if (tableId !== this.tableId || !this.rendered || !frames?.length || typeof requestAnimationFrame !== 'function') {
       this.refresh();
       return;
@@ -823,6 +854,7 @@ class PoolWindow extends WINDOW {
     this.cancelFrame();
     this.cancelActiveDrag({ redraw: false });
     this.clearRemoteAim();
+    if (!this.rotations) this.rotations = createBallRotations();
     this.pendingShot = false;
     this.audio.resetShotDebounce();
 
@@ -862,8 +894,16 @@ class PoolWindow extends WINDOW {
         const dtFrames = Math.max(0, (elapsed - prevElapsed) / 16.67);
         prevElapsed = elapsed;
         const scene = interpolateShotFrame(animation.frames, animation.events, elapsed);
-        const cueSpin = elapsed < 260 ? (Number(english) || 0) * 0.045 * dtFrames : 0;
-        advanceBallRotations(this.rotations, prevBalls, scene.balls, BOARD.radius, cueSpin);
+        const spinWeight = elapsed < 280 ? (1 - elapsed / 280) : 0;
+        const cueSpin = spinWeight > 0 ? -(Number(english) || 0) * 0.09 * spinWeight * dtFrames : 0;
+        const followAmount = Number(follow) || 0;
+        const slideDist = spinWeight > 0 && Math.abs(followAmount) > 0.02
+          ? followAmount * spinWeight * BOARD.radius * 0.35 * dtFrames
+          : 0;
+        const cueSlide = slideDist !== 0
+          ? { x: Math.cos(animation.shotAngle) * slideDist, y: Math.sin(animation.shotAngle) * slideDist }
+          : null;
+        advanceBallRotations(this.rotations, prevBalls, scene.balls, BOARD.radius, cueSpin, cueSlide);
         prevBalls = scene.balls;
 
         const strikeCue = elapsed < 45 && animation.leadIn > 0
@@ -941,7 +981,7 @@ class PoolWindow extends WINDOW {
     if (user?.avatar) {
       return `<div class="ap-avatar"><img src="${esc(user.avatar)}" alt="${label}"></div>`;
     }
-    const color = esc(user?.color || (seatIdx === 0 ? '#50b494' : '#d9b066'));
+    const color = esc(userColorCss(user, seatIdx === 0 ? '#50b494' : '#d9b066'));
     return `<div class="ap-avatar" style="--avatar-bg:${color}"><span>${label}</span></div>`;
   }
 
@@ -1882,7 +1922,7 @@ Hooks.once('init', () => {
     controls.tokens.tools.aerialPool = {
       name: 'aerialPool',
       title: 'Бильярдная',
-      icon: 'fa-solid fa-billiards',
+      icon: 'fa-solid fa-pool-8-ball',
       order: 1000,
       button: true,
       visible: true,

@@ -326,39 +326,152 @@ function drawAim(ctx, path, legal) {
   ctx.restore();
 }
 
-function drawStripe(ctx, x, y, size, color, rotation) {
-  const normalX = finite(rotation?.[1]), normalY = finite(rotation?.[4], 1), depth = finite(rotation?.[7]);
-  const angle = clamp(-0.9 * normalX * normalY, -0.5, 0.5);
-  const center = clamp(-0.42 * depth * normalY, -0.24, 0.24);
-  const breadth = clamp(0.52 - Math.abs(depth) * 0.15, 0.30, 0.52);
-  const cosine = Math.cos(angle), sine = Math.sin(angle);
-  const points = [];
-  for (const edge of [-1, 1]) {
-    for (let step = 0; step <= 8; step++) {
-      const along = (step / 4 - 1) * -edge;
-      const across = center + edge * breadth * (0.86 + 0.14 * Math.max(0, 1 - along * along));
-      points.push({ x: x + size * (along * cosine - across * sine), y: y + size * (along * sine + across * cosine) });
+const STRIPE_CAP_COS = 0.54;
+const NUMBER_DISC_RADIUS = 0.47;
+const NUMBER_CAP_COS = Math.sqrt(1 - NUMBER_DISC_RADIUS * NUMBER_DISC_RADIUS);
+const CUE_SPOT_COS = Math.sqrt(1 - 0.155 * 0.155);
+const IDENTITY_ROTATION = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+function getRotation(rotation) {
+  if (rotation?.length >= 9) {
+    let ok = true;
+    for (let i = 0; i < 9; i++) {
+      if (!Number.isFinite(rotation[i])) {
+        ok = false;
+        break;
+      }
     }
+    if (ok) return rotation;
   }
-  polygon(ctx, points);
-  ctx.fillStyle = color;
-  ctx.fill();
+  return IDENTITY_ROTATION;
 }
 
-function drawCueDot(ctx, x, y, size, rotation) {
-  const dot = [-0.24, -0.22, Math.sqrt(1 - 0.24 ** 2 - 0.22 ** 2)];
-  const project = row => dot.reduce((sum, component, index) => sum + component * rotation[row * 3 + index], 0);
-  const rotated = rotation?.length >= 9 && [0, 1, 2, 3, 4, 5, 6, 7, 8].every(index => Number.isFinite(rotation[index]));
-  const [offsetX, offsetY, depth] = rotated ? [project(0), project(1), project(2)] : dot;
-  if (depth <= 0) return;
-  const dotX = x + clamp(offsetX, -1, 1) * size * 0.97, dotY = y + clamp(offsetY, -1, 1) * size * 0.97;
-  const dotSize = size * (0.062 + 0.106 * clamp(depth, 0, 1));
-  fillCircle(ctx, dotX, dotY, dotSize, `rgba(176,23,39,${clamp(depth * 1.27, 0, 0.92)})`);
+/** Orthographic 2D boundary polygon of a front-facing spherical cap (clipped cleanly at the ball horizon). */
+function sphericalCapPoints(x, y, size, nx, ny, nz, cosHalfAngle) {
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-8) return null;
+  const ux = nx / len, uy = ny / len, uz = nz / len;
+  const d = clamp(cosHalfAngle, -0.999, 0.999);
+  const r = Math.sqrt(1 - d * d);
+  if (uz <= -r + 1e-5) return null;
+
+  const rho = Math.hypot(ux, uy);
+  let e1x, e1y, e2x, e2y;
+  if (rho > 1e-6) {
+    const hx = ux / rho, hy = uy / rho;
+    e1x = -uz * hx;
+    e1y = -uz * hy;
+    e2x = -hy;
+    e2y = hx;
+  } else {
+    e1x = 1;
+    e1y = 0;
+    e2x = 0;
+    e2y = 1;
+  }
+
+  if (uz >= r) {
+    const points = [];
+    const steps = 28;
+    for (let step = 0; step < steps; step++) {
+      const t = (step / steps) * Math.PI * 2;
+      const cos = Math.cos(t), sin = Math.sin(t);
+      const px = d * ux + r * (cos * e1x + sin * e2x);
+      const py = d * uy + r * (cos * e1y + sin * e2y);
+      points.push({ x: x + px * size, y: y + py * size });
+    }
+    return points;
+  }
+
+  const phiMax = Math.acos(clamp(-(d * uz) / (r * rho), -1, 1));
+  const points = [];
+  const arcSteps = 20;
+  for (let step = 0; step <= arcSteps; step++) {
+    const phi = -phiMax + (2 * phiMax * step) / arcSteps;
+    const cos = Math.cos(phi), sin = Math.sin(phi);
+    const px = d * ux + r * (cos * e1x + sin * e2x);
+    const py = d * uy + r * (cos * e1y + sin * e2y);
+    points.push({ x: x + px * size, y: y + py * size });
+  }
+
+  const baseAngle = Math.atan2(uy / rho, ux / rho);
+  const delta = Math.acos(clamp(d / rho, -1, 1));
+  const rimSteps = 12;
+  for (let step = 1; step < rimSteps; step++) {
+    const theta = baseAngle + delta - (2 * delta * step) / rimSteps;
+    points.push({ x: x + Math.cos(theta) * size, y: y + Math.sin(theta) * size });
+  }
+  return points;
+}
+
+function drawStripeCaps(ctx, x, y, size, rotation) {
+  for (const sign of [1, -1]) {
+    const cap = sphericalCapPoints(x, y, size, sign * rotation[1], sign * rotation[4], sign * rotation[7], STRIPE_CAP_COS);
+    if (!cap) continue;
+    polygon(ctx, cap);
+    ctx.fillStyle = BALL_COLORS[0];
+    ctx.fill();
+  }
+}
+
+function drawNumberPoles(ctx, id, x, y, size, rotation) {
+  for (const sign of [1, -1]) {
+    const nx = sign * rotation[2], ny = sign * rotation[5], nz = sign * rotation[8];
+    if (nz <= -NUMBER_DISC_RADIUS + 0.02) continue;
+    const disc = sphericalCapPoints(x, y, size, nx, ny, nz, NUMBER_CAP_COS);
+    if (!disc) continue;
+    polygon(ctx, disc);
+    ctx.fillStyle = '#fbf3de';
+    ctx.fill();
+    if (size >= 3) {
+      ctx.strokeStyle = '#15171d2e';
+      ctx.lineWidth = Math.max(0.5, size * 0.028);
+      ctx.stroke();
+    }
+    if (nz <= 0.16 || size < 3) continue;
+    const ux = sign * rotation[0], uy = sign * rotation[3];
+    const vx = rotation[1], vy = rotation[4];
+    const det = ux * vy - uy * vx;
+    if (det <= 0.14) continue;
+
+    const cx = x + nx * NUMBER_CAP_COS * size;
+    const cy = y + ny * NUMBER_CAP_COS * size;
+    ctx.save();
+    const prevAlpha = Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+    ctx.globalAlpha = prevAlpha * clamp((nz - 0.16) / 0.2, 0, 1);
+    ctx.transform(ux, uy, vx, vy, cx, cy);
+    ctx.fillStyle = '#171a20';
+    ctx.font = `700 ${size * (id >= 10 ? 0.62 : 0.72)}px Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText?.(String(id), 0, size * 0.02);
+    if (id === 6 || id === 9) {
+      ctx.fillRect(-size * 0.18, size * 0.3, size * 0.36, Math.max(0.8, size * 0.075));
+    }
+    ctx.restore();
+  }
+}
+
+function drawCueDots(ctx, x, y, size, rotation) {
+  for (const axis of [0, 1, 2]) {
+    for (const sign of [1, -1]) {
+      const nx = sign * rotation[axis];
+      const ny = sign * rotation[axis + 3];
+      const nz = sign * rotation[axis + 6];
+      if (nz <= 0.08) continue;
+      const spot = sphericalCapPoints(x, y, size, nx, ny, nz, CUE_SPOT_COS);
+      if (!spot) continue;
+      polygon(ctx, spot);
+      ctx.fillStyle = `rgba(176,23,39,${clamp(nz * 1.25, 0.25, 0.92)})`;
+      ctx.fill();
+    }
+  }
 }
 
 function drawBall(ctx, { id, x, y }, theme, rotation, { highlight = false, size = radius, sink = 0 } = {}) {
   if (!Number.isFinite(x) || !Number.isFinite(y) || size <= 0) return;
   const color = Object.hasOwn(BALL_COLORS, id) ? BALL_COLORS[id] : '#b9b3a5';
+  const rot = getRotation(rotation);
   if (highlight) {
     fillCircle(ctx, x, y, size + 8, radial(ctx, [x, y, size, x, y, size + 8], [[0, '#ffdb8669'], [1, '#ffdb8600']]));
     strokeCircle(ctx, x, y, size + 3.2, '#ffe393d9', 1.3);
@@ -371,10 +484,13 @@ function drawBall(ctx, { id, x, y }, theme, rotation, { highlight = false, size 
   }
   ctx.save();
   circle(ctx, x, y, size);
-  ctx.fillStyle = id >= 9 ? BALL_COLORS[0] : color;
+  ctx.fillStyle = color;
   ctx.fill();
   ctx.clip();
-  if (id >= 9) drawStripe(ctx, x, y, size, color, rotation);
+  if (id >= 9) drawStripeCaps(ctx, x, y, size, rot);
+  if (id === 0) drawCueDots(ctx, x, y, size, rot);
+  else if (Number.isInteger(id) && id > 0) drawNumberPoles(ctx, id, x, y, size, rot);
+
   const ballRect = [x - size, y - size, 2 * size, 2 * size];
   ctx.fillStyle = radial(ctx, [x - size * 0.36, y - size * 0.47, 0,
     x + size * 0.14, y + size * 0.22, size * 1.38], [
@@ -384,18 +500,6 @@ function drawBall(ctx, { id, x, y }, theme, rotation, { highlight = false, size 
   ctx.fillStyle = radial(ctx, [x + size * 0.13, y + size * 1.07, 0,
     x + size * 0.13, y + size * 1.07, size * 0.91], [[0, `${theme.bevel}a3`], [1, `${theme.bevel}00`]]);
   ctx.fillRect(...ballRect);
-
-  if (id === 0) drawCueDot(ctx, x, y, size, rotation);
-  else if (size >= 3 && Number.isInteger(id) && id > 0) {
-    const discY = y + size * 0.07;
-    fillCircle(ctx, x, discY, size * 0.53, '#15171d49');
-    fillCircle(ctx, x, discY - size * 0.03, size * 0.48, '#fbf3de');
-    ctx.fillStyle = '#171a20';
-    ctx.font = `700 ${size * (id >= 10 ? 0.65 : 0.76)}px Arial, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText?.(String(id), x, discY + size * 0.01);
-  }
 
   const gleamX = x - size * 0.39, gleamY = y - size * 0.59, gleamSize = size * 0.28;
   fillCircle(ctx, gleamX, gleamY, gleamSize, radial(ctx, [gleamX, gleamY, 0, gleamX, gleamY, gleamSize],

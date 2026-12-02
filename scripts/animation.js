@@ -55,8 +55,8 @@ export function createBallRotations() {
   return new Map();
 }
 
-/** Update row-major orientation matrices; cueSpin is an optional additional angle in radians. */
-export function advanceBallRotations(rotations, prevBalls, nextBalls, radius, cueSpin = 0) {
+/** Update row-major orientation matrices; cueSpin rotates around Z and cueSlide adds surface roll (spin). */
+export function advanceBallRotations(rotations, prevBalls, nextBalls, radius, cueSpin = 0, cueSlide = null) {
   if (!Number.isFinite(radius) || radius <= 0) return rotations;
   const previous = new Map(prevBalls.filter(ball => !ball.pocketed).map(ball => [ball.id, ball]));
   for (const ball of nextBalls) {
@@ -66,8 +66,10 @@ export function advanceBallRotations(rotations, prevBalls, nextBalls, radius, cu
     if (!rotations.has(ball.id)) rotations.set(ball.id, matrix);
     if (!from) continue;
 
-    const rollX = (from.y - ball.y) / radius;
-    const rollY = (ball.x - from.x) / radius;
+    const extraX = ball.id === 0 && cueSlide && Number.isFinite(cueSlide.x) ? cueSlide.x : 0;
+    const extraY = ball.id === 0 && cueSlide && Number.isFinite(cueSlide.y) ? cueSlide.y : 0;
+    const rollX = (from.y - ball.y - extraY) / radius;
+    const rollY = (ball.x - from.x + extraX) / radius;
     const rollZ = ball.id === 0 && Number.isFinite(cueSpin) ? cueSpin : 0;
     const angle = Math.hypot(rollX, rollY, rollZ);
     if (angle < 1e-10) continue;
