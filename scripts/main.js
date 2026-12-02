@@ -80,7 +80,7 @@ class PoolManager {
   get hostAvailable() { return Boolean(this.host); }
 
   async init() {
-    game.socket?.on?.(CHANNEL, data => this.onSocket(data));
+    game.socket?.on?.(CHANNEL, (data, senderId, ...extra) => this.onSocket(data, senderId, ...extra));
     if (!this.isHost) this.requestSync();
     Hooks.on?.('userConnected', () => {
       if (this.isHost) this.emit({ type: 'state', hostId: game.user.id, state: this.state });
@@ -120,7 +120,11 @@ class PoolManager {
 
   applyState(state) {
     if (!state || !state.tables || !Number.isInteger(state.revision)) return;
-    if (state.revision < (this.state?.revision ?? -1)) return;
+    const currentRevision = this.state?.revision ?? -1;
+    if (state.revision < currentRevision) return;
+    if (state.revision > currentRevision && this.app?.anim) {
+      this.app.cancelFrame();
+    }
     this.state = state;
     this.app?.refresh();
   }
@@ -171,39 +175,43 @@ class PoolManager {
     return task;
   }
 
-  onSocket(data) {
-    if (!data || typeof data !== 'object') return;
+  onSocket(data, senderId, ...extra) {
+    if (!data || typeof data !== 'object' || typeof senderId !== 'string' || !senderId || extra.length) return;
     if (data.type === 'syncRequest') {
-      if (this.isHost) this.emit({ type: 'state', hostId: game.user.id, target: data.userId, state: this.state });
+      if (this.isHost && game.users?.get?.(senderId)?.active) {
+        this.emit({ type: 'state', hostId: game.user.id, target: senderId, state: this.state });
+      }
       return;
     }
     if (data.type === 'request') {
-      if (this.isHost && game.users?.get?.(data.userId)?.active) void this.enqueue(data);
+      if (this.isHost && game.users?.get?.(senderId)?.active) {
+        void this.enqueue({ ...data, userId: senderId });
+      }
       return;
     }
-    if (data.type === 'opened' && data.hostId === this.host?.id) {
-      if (data.target === game.user.id) this.open(data.tableId);
+    if (data.type === 'opened') {
+      if (senderId === this.host?.id && data.target === game.user?.id) this.open(data.tableId);
       return;
     }
     if (data.type === 'presence') {
-      const user = game.users?.get?.(data.userId);
+      const user = game.users?.get?.(senderId);
       if (!user?.active || !this.state.tables[data.tableId]) return;
-      for (const set of this.presence.values()) set.delete(data.userId);
+      for (const set of this.presence.values()) set.delete(senderId);
       if (data.join) {
         if (!this.presence.has(data.tableId)) this.presence.set(data.tableId, new Set());
-        this.presence.get(data.tableId).add(data.userId);
+        this.presence.get(data.tableId).add(senderId);
       }
       if (this.app?.rendered && !this.app.anim) this.app.refresh();
       return;
     }
     if (data.type === 'aim') {
-      if (!data.tableId || data.userId === game.user?.id) return;
+      if (!data.tableId || senderId === game.user?.id) return;
       const table = this.state.tables[data.tableId];
-      if (!table || table.status !== 'playing' || table.seats[table.shooter] !== data.userId) return;
+      if (!table || table.status !== 'playing' || table.seats[table.shooter] !== senderId) return;
       this.app?.setRemoteAim?.(data.tableId, data);
       return;
     }
-    if (data.hostId !== this.host?.id) return;
+    if (senderId !== this.host?.id || (data.hostId && data.hostId !== senderId)) return;
     if (data.type === 'result' && data.target === game.user.id) {
       const pending = this.pending.get(data.requestId);
       if (!pending) return;
@@ -251,31 +259,52 @@ class PoolManager {
   }
 
   async commit(state, shot = null) {
-    state.revision = (this.state.revision || 0) + 1;
-    this.state = state;
-    if (shot) {
-      // Broadcast animation frames BEFORE persisting terminal positions so
-      // Foundry settings onChange never flashes the final layout prematurely.
-      this.lastShotRevision = state.revision;
-      const event = {
-        type: 'shot',
-        hostId: game.user.id,
-        state,
-        tableId: shot.tableId,
-        frames: shot.frames,
-        events: shot.events,
-        duration: shot.duration,
-        shotAngle: shot.shotAngle,
-        shotPull: shot.shotPull,
-        english: shot.english
-      };
-      this.emit(event);
-      this.app?.playShot(event);
-      await setSetting('worldState', state);
-    } else {
-      await setSetting('worldState', state);
+    const previous = this.state;
+    const prevShotRevision = this.lastShotRevision;
+    state.revision = (previous.revision || 0) + 1;
+
+    if (!shot) {
+      await game.settings.set(ID, 'worldState', state);
+      this.state = state;
       this.emit({ type: 'state', hostId: game.user.id, state });
       this.app?.refresh();
+      return;
+    }
+
+    // Broadcast animation frames BEFORE persisting terminal positions so
+    // Foundry settings onChange never flashes the final layout prematurely.
+    this.lastShotRevision = state.revision;
+    this.state = state;
+    const event = {
+      type: 'shot',
+      hostId: game.user.id,
+      state,
+      tableId: shot.tableId,
+      frames: shot.frames,
+      events: shot.events,
+      duration: shot.duration,
+      shotAngle: shot.shotAngle,
+      shotPull: shot.shotPull,
+      english: shot.english
+    };
+    this.emit(event);
+    this.app?.playShot(event);
+
+    try {
+      await game.settings.set(ID, 'worldState', state);
+    } catch (firstError) {
+      try {
+        await game.settings.set(ID, 'worldState', state);
+      } catch (retryError) {
+        const recovery = structuredClone(previous);
+        recovery.revision = state.revision + 1;
+        this.state = recovery;
+        this.lastShotRevision = Math.max(prevShotRevision, recovery.revision);
+        this.app?.cancelFrame?.();
+        this.emit({ type: 'state', hostId: game.user.id, state: recovery });
+        this.app?.refresh?.();
+        throw retryError ?? firstError;
+      }
     }
   }
 

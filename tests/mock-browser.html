@@ -88,7 +88,10 @@
     Hooks.run('ready');
     const api = modules.get('aerial-pool').api;
     api.open();
-    window.testControls = { api, game, users, store, socketReceive: data => listeners['module.aerial-pool']?.(data) };
+    window.testControls = {
+      api, game, users, store,
+      socketReceive: (data, senderId = users[0].id) => listeners['module.aerial-pool']?.(data, senderId)
+    };
   </script>
 </body>
 </html>

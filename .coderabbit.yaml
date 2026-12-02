@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "ru-RU"
+tone_instructions: >
+  Дружеский модуль для доверенного стола. Фокусируйся на реальных багах,
+  корректности физики и правил восьмёрки, рассинхронах состояния, утечках
+  слушателей/таймеров/requestAnimationFrame и корректности API Foundry VTT v13.
+  Не придирайся к мелочам стиля и не требуй античит-защиты уровня продакшн-ММО.
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: false
+  changed_files_summary: true
+  sequence_diagrams: true
+  review_status: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+  path_filters:
+    - "!sounds/**"
+  path_instructions:
+    - path: "scripts/**/*.js"
+      instructions: |
+        Нативные ES-модули для Foundry VTT v13 (Core 13.351) без шага сборки и без внешних зависимостей.
+        Модуль строго системно-независим и никогда не должен менять документы актёров, токенов, предметов или эффектов.
+        Глобалы вроде `game`, `Hooks`, `foundry`, `ui`, `ChatMessage` предоставляет ядро Foundry VTT v13;
+        `game.socket.on("module.aerial-pool", (data, senderId) => ...)` получает `senderId` вторым аргументом от сервера Foundry.
+        Это дружеский модуль для доверенного стола: приоритет — надёжность рантайма, отсутствие гонок и рассинхрона,
+        чистое снятие слушателей/таймеров/`requestAnimationFrame`, null-safety и корректность API Foundry v13.
+    - path: "scripts/table-geometry.js"
+      instructions: |
+        Единый источник истины для геометрии 2:1, 6 круглых луз, 6 бортовых подушек, 12 скруглённых губок и 18 меток.
+        Любые изменения размеров должны сохранять согласованность между физикой, прогнозом прицела и рендерером.
+    - path: "scripts/physics.js"
+      instructions: |
+        Фиксированный шаг симуляции (`DT = 1 / 240`), непрерывный расчёт первого контакта `firstHit` до позиционной коррекции,
+        симметричное боковое вращение на всех 4 бортах, переход скольжение→качение и отсутствие `NaN` или вылета шаров за борт.
+    - path: "styles/**/*.css"
+      instructions: |
+        Полная изоляция стилей под `.aerial-pool-window`, чтобы не затрагивать интерфейс и темы Foundry VTT v13.
+        Окно стола спроектировано под один экран (`1120x710`) с адаптивным фоллбэком на узких экранах.
+    - path: "tests/**/*.mjs"
+      instructions: |
+        Автотесты запускаются встроенным раннером Node (`node --test tests/*.mjs` через `npm test`) без внешних зависимостей.
+        VM-тесты изолируют каждый ES-модуль при загрузке, чтобы приватные константы не конфликтовали.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "ARCHITECTURE.md"

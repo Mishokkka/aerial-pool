@@ -376,13 +376,64 @@ export function simulateShot(sourceBalls, shot) {
       const speed = Math.hypot(ball.vx, ball.vy);
       if (speed < EPS) return;
       const dx = ball.vx / speed, dy = ball.vy / speed;
-      const hit = nearestBoundary(ball.x, ball.y, dx, dy, speed * remaining);
+      const limit = speed * remaining;
+      const hit = nearestBoundary(ball.x, ball.y, dx, dy, limit);
+
+      let earliestBall = null;
+      let earliestDist = hit ? hit.distance : limit + EPS;
+      if (ball.id === 0 && firstHit === null) {
+        // Before first impact, object balls are stationary; compute continuous TOI
+        // so firstHit never depends on the order of balls in the array.
+        for (const other of balls) {
+          if (other.id === 0 || other.pocketed) continue;
+          const ox = other.x - ball.x, oy = other.y - ball.y;
+          let distance = Infinity;
+          if (ox * ox + oy * oy <= DIAMETER ** 2 + EPS) {
+            if (ox * dx + oy * dy > EPS) distance = 0;
+          } else {
+            distance = circleEntry(ball.x, ball.y, dx, dy, other.x, other.y, DIAMETER);
+          }
+          if (distance <= limit && distance < earliestDist) {
+            earliestDist = distance;
+            earliestBall = other;
+          }
+        }
+      }
+
+      if (earliestBall) {
+        ball.x += dx * earliestDist;
+        ball.y += dy * earliestDist;
+        remaining -= earliestDist / speed;
+        const at = time - remaining;
+        const bx = earliestBall.x - ball.x, by = earliestBall.y - ball.y;
+        const sep = Math.hypot(bx, by);
+        const nx = sep > EPS ? bx / sep : dx;
+        const ny = sep > EPS ? by / sep : dy;
+        if (sep < DIAMETER) {
+          ball.x -= (DIAMETER - sep) * nx;
+          ball.y -= (DIAMETER - sep) * ny;
+        }
+        const relative = (earliestBall.vx - ball.vx) * nx + (earliestBall.vy - ball.vy) * ny;
+        if (relative < -EPS) {
+          firstHit = earliestBall.id;
+          const impulse = -(1 + BALL_RESTITUTION) * relative / 2;
+          ball.vx -= impulse * nx;
+          ball.vy -= impulse * ny;
+          earliestBall.vx += impulse * nx;
+          earliestBall.vy += impulse * ny;
+          ball.rx *= 0.94;
+          ball.ry *= 0.94;
+          mark('ball', at, Math.abs(relative) / 750, (ball.x + earliestBall.x) / 2, { a: ball.id, b: earliestBall.id });
+        }
+        continue;
+      }
+
       if (!hit) {
         ball.x += ball.vx * remaining;
         ball.y += ball.vy * remaining;
         return;
       }
-      const distance = Math.min(hit.distance, speed * remaining);
+      const distance = Math.min(hit.distance, limit);
       ball.x += dx * distance;
       ball.y += dy * distance;
       remaining -= distance / speed;

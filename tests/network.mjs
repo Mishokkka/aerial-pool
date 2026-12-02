@@ -85,7 +85,7 @@ function makeNetwork() {
         emit: (channel, data) => {
           for (const [key, callback] of events) {
             if (key.startsWith(`${channel}/`) && !key.endsWith('/' + user.id)) {
-              queueMicrotask(() => callback(structuredClone(data)));
+              queueMicrotask(() => callback(structuredClone(data), user.id));
             }
           }
         }
@@ -187,4 +187,76 @@ test('ошибочная клиентская команда получает я
   makeClient(users[0]);
   const p2 = makeClient(users[1]);
   await assert.rejects(() => get(p2, `manager.action('seat', { tableId: 'nonexistent' })`), /Стол не найден/);
+});
+
+test('onSocket опирается на senderId и отклоняет подделанные userId/hostId/aim в payload', async () => {
+  const { makeClient, get, stored, sleep } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+  const observer = makeClient(users[2]);
+
+  await get(p2, `manager.action('create', { title: 'Дружеский матч' })`);
+  await sleep(10);
+  const id = Object.keys(stored.worldState.tables)[0];
+  await get(observer, `manager.action('seat', { tableId: '${id}' })`);
+  await get(gm, `manager.action('start', { tableId: '${id}' })`);
+  await sleep(10);
+
+  // Player p2 tries to spoof GM id in request payload: host checks senderId ('p2') and keeps the table.
+  get(p2, `game.socket.emit('module.aerial-pool', { type: 'request', userId: 'gm', action: 'remove', payload: { tableId: '${id}' } })`);
+  await sleep(15);
+  assert.ok(stored.worldState.tables[id], 'Поддельный userId не должен позволять удаление стола');
+
+  // Non-GM tries to spoof host state broadcast.
+  get(p2, `game.socket.emit('module.aerial-pool', { type: 'state', hostId: 'gm', state: { revision: 9999, tables: {} } })`);
+  await sleep(15);
+  assert.ok(get(observer, `manager.state.tables['${id}']`), 'Поддельный hostId должен игнорироваться');
+
+  // Spectator tries to spoof shooter aim.
+  get(gm, `manager.open('${id}')`);
+  get(gm, `manager.app.rendered = true; manager.app.draw = () => {};`);
+  get(observer, `game.socket.emit('module.aerial-pool', { type: 'aim', tableId: '${id}', userId: 'p2', angle: 2.2, pull: 90 })`);
+  await sleep(10);
+  assert.equal(get(gm, 'manager.app.remoteAim'), null);
+});
+
+test('commit откатывает или восстанавливает состояние при ошибке записи worldState', async () => {
+  const { makeClient, get, stored, sleep } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const p2 = makeClient(users[1]);
+
+  await get(p2, `manager.action('create', { title: 'Откат' })`);
+  await sleep(10);
+  const id = Object.keys(stored.worldState.tables)[0];
+  await get(gm, `manager.action('seat', { tableId: '${id}' })`);
+  await get(gm, `manager.action('start', { tableId: '${id}' })`);
+  await sleep(10);
+
+  const revBefore = get(gm, 'manager.state.revision');
+  const cueBeforeX = get(gm, `manager.state.tables['${id}'].balls.find(b => b.id === 0).x`);
+
+  // Simulate worldState persistence failures (twice to exhaust shot retry).
+  get(gm, `
+    const origSet = game.settings.set;
+    let failCount = 3;
+    game.settings.set = async (mod, key, val) => {
+      if (key === 'worldState' && failCount-- > 0) throw new Error('Storage unavailable');
+      return origSet(mod, key, val);
+    };
+  `);
+
+  // Non-shot failure leaves host revision untouched.
+  await assert.rejects(() => get(p2, `manager.action('place', { tableId: '${id}', x: 260, y: 295 })`), /Storage unavailable/);
+  assert.equal(get(gm, 'manager.state.revision'), revBefore);
+
+  // Shot failure retries once, fails again, then broadcasts recovery state restoring balls on host & client.
+  await assert.rejects(
+    () => get(p2, `manager.action('shot', { tableId: '${id}', shot: { angle: 0, power: 60, english: 0, follow: 0 } })`),
+    /Storage unavailable/
+  );
+  await sleep(20);
+  assert.equal(get(gm, `manager.state.tables['${id}'].shotCount`), 0);
+  assert.equal(get(gm, `manager.state.tables['${id}'].balls.find(b => b.id === 0).x`), cueBeforeX);
+  assert.equal(get(p2, `manager.state.tables['${id}'].shotCount`), 0);
+  assert.equal(get(p2, 'manager.state.revision'), get(gm, 'manager.state.revision'));
 });

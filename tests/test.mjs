@@ -81,12 +81,15 @@ test('неправильный разбой даёт сопернику бито
   assert.equal(after.placement, 'head');
 });
 
-test('восьмёрка на разбое возвращается на FOOT_SPOT; при этом одна 8-ка без других шаров и 4 бортов считается фолом разбоя', () => {
+test('восьмёрка на разбое возвращается на свободное место или на FOOT_SPOT; одна 8-ка без 4 бортов считается фолом', () => {
   const t = start();
   const legal = resolveShot(t, simplePhysics(t, { potted: [{ id: 8, pocket: 2 }], breakRails: 4 }));
   const eight = legal.balls.find(b => b.id === 8);
   assert.equal(eight.pocketed, false);
-  assert.ok(Math.abs(eight.y - FOOT_SPOT.y) < 0.01);
+  assert.ok(
+    legal.balls.filter(b => b !== eight && !b.pocketed).every(b => Math.hypot(b.x - eight.x, b.y - eight.y) >= 2 * BOARD.radius - 1e-6),
+    'Выставленная восьмёрка не должна перекрывать другие шары пирамиды'
+  );
   assert.equal(legal.status, 'playing');
   assert.equal(legal.shooter, 1);
   assert.equal(legal.ballInHand, false);
@@ -96,6 +99,27 @@ test('восьмёрка на разбое возвращается на FOOT_SP
   assert.equal(foul.shooter, 1);
   assert.equal(foul.ballInHand, true);
   assert.equal(foul.placement, 'head');
+
+  // Clear FOOT_SPOT fixture: respot must land exactly on FOOT_SPOT.
+  const clearTable = start();
+  pocket(clearTable, [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
+  const clearAfter = resolveShot(clearTable, simplePhysics(clearTable, { potted: [{ id: 8, pocket: 2 }], breakRails: 4 }));
+  const clearEight = clearAfter.balls.find(b => b.id === 8);
+  assert.equal(clearEight.pocketed, false);
+  assert.equal(clearEight.x, FOOT_SPOT.x);
+  assert.equal(clearEight.y, FOOT_SPOT.y);
+});
+
+test('на открытом столе восьмёрка становится легальной целью, когда не осталось шаров ни одной группы', () => {
+  let t = start();
+  t.breakShot = false;
+  assert.ok(!legalTargetIds(t).includes(8));
+  t = pocket(t, [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15]);
+  assert.deepEqual(legalTargetIds(t), [8]);
+  const won = resolveShot(t, simplePhysics(t, { firstHit: 8, potted: [{ id: 8, pocket: 0 }] }));
+  assert.equal(won.status, 'finished');
+  assert.equal(won.winner, 0);
+  assert.equal(won.lastEvent.kind, 'win');
 });
 
 test('первый забитый шар после разбоя определяет группы и помечает событие groups', () => {

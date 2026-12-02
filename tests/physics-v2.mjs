@@ -88,10 +88,36 @@ test('плавная интерполяция, 320 мс падение в луз
   advanceBallRotations(rotations, [{ id: 0, x: 200, y: 295 }], [{ id: 0, x: 224, y: 307 }], BOARD.radius, 0.25);
   const m = rotations.get(0);
   assert.equal(m.length, 9);
+  const r0 = m.slice(0, 3), r1 = m.slice(3, 6), r2 = m.slice(6, 9);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  assert.ok(Math.abs(Math.hypot(...r0) - 1) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(...r1) - 1) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(...r2) - 1) < 1e-6);
+  assert.ok(Math.abs(dot(r0, r1)) < 1e-6);
+  assert.ok(Math.abs(dot(r0, r2)) < 1e-6);
+  assert.ok(Math.abs(dot(r1, r2)) < 1e-6);
   const det = m[0] * (m[4] * m[8] - m[5] * m[7])
     - m[1] * (m[3] * m[8] - m[5] * m[6])
     + m[2] * (m[3] * m[7] - m[4] * m[6]);
   assert.ok(Math.abs(det - 1) < 1e-6);
+});
+
+test('firstHit определяется по времени первого касания независимо от порядка шаров в массиве', () => {
+  const cueBall = { id: 0, x: 300, y: 295, pocketed: false };
+  const nearTen = { id: 10, x: 350, y: 295, pocketed: false };
+  const furtherTwo = { id: 2, x: 351.4, y: 295 + 16, pocketed: false };
+
+  const orderA = simulateShot([cueBall, furtherTwo, nearTen], { angle: 0, power: 100, english: 0, follow: 0 });
+  const orderB = simulateShot([cueBall, nearTen, furtherTwo], { angle: 0, power: 100, english: 0, follow: 0 });
+  assert.equal(orderA.firstHit, 10);
+  assert.equal(orderB.firstHit, 10);
+
+  const nearTwo = { id: 2, x: 350, y: 295, pocketed: false };
+  const furtherTen = { id: 10, x: 351.4, y: 295 - 16, pocketed: false };
+  const swapA = simulateShot([cueBall, furtherTen, nearTwo], { angle: 0, power: 100, english: 0, follow: 0 });
+  const swapB = simulateShot([cueBall, nearTwo, furtherTen], { angle: 0, power: 100, english: 0, follow: 0 });
+  assert.equal(swapA.firstHit, 2);
+  assert.equal(swapB.firstHit, 2);
 });
 
 test('сильный разбой: плотные кадры, все шары остаются в пределах стола', () => {

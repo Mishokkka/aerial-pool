@@ -51,7 +51,11 @@ export function legalTargetIds(table) {
   const sortedIds = balls => balls.map(ball => ball.id).sort((first, second) => first - second);
   if (table.mode === 'practice') return sortedIds(objects);
   const group = table.groups[table.shooter];
-  if (!group) return sortedIds(objects.filter(ball => ballGroup(ball.id)));
+  if (!group) {
+    const grouped = objects.filter(ball => ballGroup(ball.id));
+    if (grouped.length) return sortedIds(grouped);
+    return objects.some(ball => ball.id === 8) ? [8] : [];
+  }
   const remaining = objects.filter(ball => ballGroup(ball.id) === group);
   if (remaining.length) return sortedIds(remaining);
   return objects.some(ball => ball.id === 8) ? [8] : [];
