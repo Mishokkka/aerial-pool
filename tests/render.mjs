@@ -41,6 +41,7 @@ function loadBundle(env) {
 
 const strokeColors = [];
 const transforms = [];
+const dashes = [];
 const ctx = {
   canvas: {},
   globalAlpha: 1,
@@ -50,7 +51,9 @@ const ctx = {
   createRadialGradient: () => ({ addColorStop() {} }),
   save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, stroke() {}, fill() {},
   moveTo() {}, lineTo() {}, ellipse() {}, arc() {}, rect() {}, strokeRect() {}, fillRect() {},
-  clearRect() {}, roundRect() {}, setLineDash() {}, translate() {}, scale() {}, fillText() {},
+  clearRect() {}, roundRect() {},
+  setLineDash(pattern) { dashes.push(pattern); },
+  translate() {}, scale() {}, fillText() {},
   setTransform() {},
   transform(...args) {
     assert.ok(args.every(Number.isFinite), 'Canvas transform has non-finite values');
@@ -145,10 +148,18 @@ test('Canvas прорисовывает 4 темы сукна, прицел (в�
   assert.match(badgeHtml, /--avatar-bg:#e07a5f/);
   env.game.users.get = origGet;
 
-  // Remote live aim + remote cuePos
+  // Remote live aim + remote cuePos suppresses dashed guide line & remote cue stick
+  dashes.length = 0;
   assert.doesNotThrow(() => run('drawScene', ctx, balls, {
     aim: false, remoteAim: { angle: 0.4, pull: 35, cuePos: { x: 200, y: 250 } }, pocketFX: []
   }));
+  assert.equal(dashes.some(d => d[0] === 5 && d[1] === 8), false, 'Placing remote cuePos must suppress aim line');
+
+  dashes.length = 0;
+  assert.doesNotThrow(() => run('drawScene', ctx, balls, {
+    aim: false, remoteAim: { angle: 0.4, pull: 35, cuePos: null }, pocketFX: []
+  }));
+  assert.equal(dashes.some(d => d[0] === 5 && d[1] === 8), true, 'Remote aim without cuePos must draw aim line');
 });
 
 test('Sound events используют локальные assets через AudioHelper fallback и отключаются по mute', () => {

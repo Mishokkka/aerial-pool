@@ -66,6 +66,11 @@ export const validCalledBalls = legalTargetIds;
 export function validateShot(table, playerId, shot) {
   if (table.status !== 'playing') throw new Error('Партия не началась');
   if (!playerId || table.seats[table.shooter] !== playerId) throw new Error('Сейчас не ваш ход');
+  const cue = table.balls?.find?.(ball => ball.id === 0);
+  if (!cue || cue.pocketed) throw new Error('Биток не установлен');
+  if (table.ballInHand && table.placement === 'head' && !canPlace(table.balls, cue.x, cue.y, { headOnly: true })) {
+    throw new Error('Сначала установите биток в зоне дома');
+  }
   const { angle, power, english, follow } = shot ?? {};
   if (!Number.isFinite(angle) || !Number.isFinite(power) || power < 5 || power > 100) {
     throw new Error('Неверная сила или направление удара');

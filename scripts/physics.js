@@ -277,10 +277,11 @@ export function predictCuePath(balls, angle, { power = 55, follow = 0, english =
   return result;
 }
 
-function applyCloth(ball) {
+function applyCloth(ball, dt = DT) {
+  if (dt <= EPS) return;
   const slipX = ball.vx - ball.rx, slipY = ball.vy - ball.ry;
   const slip = Math.hypot(slipX, slipY);
-  const change = SLIDE_ACCEL * DT;
+  const change = SLIDE_ACCEL * dt;
   if (slip > 1.5 && slip > 3.5 * change) {
     const dvx = slipX * change / slip, dvy = slipY * change / slip;
     ball.vx -= dvx;
@@ -291,12 +292,12 @@ function applyCloth(ball) {
     const vx = (5 * ball.vx + 2 * ball.rx) / 7;
     const vy = (5 * ball.vy + 2 * ball.ry) / 7;
     const speed = Math.hypot(vx, vy);
-    const rollTime = Math.max(0, DT - (slip > 1.5 ? slip / (3.5 * SLIDE_ACCEL) : 0));
+    const rollTime = Math.max(0, dt - (slip > 1.5 ? slip / (3.5 * SLIDE_ACCEL) : 0));
     const factor = speed > EPS ? Math.max(0, speed - ROLL_ACCEL * rollTime) / speed : 0;
     ball.vx = ball.rx = vx * factor;
     ball.vy = ball.ry = vy * factor;
   }
-  ball.wz *= SPIN_DECAY;
+  ball.wz *= Math.pow(SPIN_DECAY, dt / DT);
 }
 
 function shelfAt(ball) {
@@ -327,6 +328,7 @@ export function simulateShot(sourceBalls, shot) {
   let afterContactRail = false;
   let time = 0;
   const breakRails = new Set(), pocketed = [], events = [], frames = [];
+  const deferredAdvances = new Map();
   const snapshot = () => ({
     t: Math.round(time * 1000),
     b: balls.filter(ball => !ball.pocketed).map(ball => [ball.id, round(ball.x), round(ball.y)])
@@ -358,20 +360,22 @@ export function simulateShot(sourceBalls, shot) {
     }
     mark('rail', at, Math.abs(vn) / 750, ball.x, { id: ball.id, kind: faceKind });
   }
-  function advance(ball) {
+  function advance(ball, stepRemaining = DT) {
+    if (stepRemaining <= EPS || ball.pocketed) return;
+    const startTime = time - stepRemaining;
     const initialPocket = pocketAt(ball.x, ball.y);
-    if (initialPocket !== -1) return drop(ball, initialPocket, time - DT);
+    if (initialPocket !== -1) return drop(ball, initialPocket, startTime);
 
-    applyCloth(ball);
+    applyCloth(ball, stepRemaining);
     const shelf = shelfAt(ball);
     if (shelf) {
       const dx = shelf.x - ball.x, dy = shelf.y - ball.y;
-      const pull = SHELF_ACCEL * DT / Math.hypot(dx, dy);
+      const pull = SHELF_ACCEL * stepRemaining / Math.hypot(dx, dy);
       ball.vx += dx * pull;
       ball.vy += dy * pull;
     }
 
-    let remaining = DT;
+    let remaining = stepRemaining;
     for (let impact = 0; impact < 4 && remaining > EPS; impact++) {
       const speed = Math.hypot(ball.vx, ball.vy);
       if (speed < EPS) return;
@@ -424,6 +428,7 @@ export function simulateShot(sourceBalls, shot) {
           ball.rx *= 0.94;
           ball.ry *= 0.94;
           mark('ball', at, Math.abs(relative) / 750, (ball.x + earliestBall.x) / 2, { a: ball.id, b: earliestBall.id });
+          deferredAdvances.set(earliestBall, remaining);
         }
         continue;
       }
@@ -513,7 +518,13 @@ export function simulateShot(sourceBalls, shot) {
   frames.push(snapshot());
   for (let step = 1; step <= MAX_STEPS; step++) {
     time = step * DT;
-    for (const ball of balls) if (!ball.pocketed) advance(ball);
+    deferredAdvances.clear();
+    for (const ball of balls) {
+      if (!ball.pocketed && !deferredAdvances.has(ball)) advance(ball);
+    }
+    for (const [struck, remaining] of deferredAdvances) {
+      if (!struck.pocketed) advance(struck, remaining);
+    }
     for (let iteration = 0; iteration < 2; iteration++) {
       collideBalls();
       for (const ball of balls) {

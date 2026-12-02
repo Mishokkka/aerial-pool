@@ -593,6 +593,7 @@ export function drawScene(ctx, balls, ui = {}) {
   const ballInHand = ui.aim && (ui.ballInHand || placing);
   const kitchen = ballInHand && ui.placement === 'head';
   const remote = !ui.aim && ui.remoteAim;
+  const remotePlacing = Boolean(remote && hasPoint(remote.cuePos));
   let highlightedId;
 
   ctx.save();
@@ -611,11 +612,11 @@ export function drawScene(ctx, balls, ui = {}) {
     const legal = !path.hit || targets == null || (Array.isArray(targets) ? targets.includes(path.hit.id) : targets.has?.(path.hit.id));
     drawAim(ctx, path, legal);
     if (legal) highlightedId = path.hit?.id;
-  } else if (remote) {
+  } else if (remote && !remotePlacing) {
     drawRemoteLine(ctx, active, remote.angle);
   }
   if (ballInHand) drawPlacement(ctx, active, cue, ui, kitchen);
-  else if (remote && hasPoint(remote.cuePos)) {
+  else if (remotePlacing) {
     const { x, y } = remote.cuePos;
     fillCircle(ctx, x, y, radius + 7, radial(ctx, [x, y, 0, x, y, radius + 7], [[0, 'rgba(207,255,224,0.20)'], [1, 'rgba(207,255,224,0)']]));
     strokeCircle(ctx, x, y, radius + 4, 'rgba(207,255,224,0.45)', 1.5);
@@ -629,7 +630,7 @@ export function drawScene(ctx, balls, ui = {}) {
     drawCue(ctx, origin, finite(strike.angle, ui.angle), { pull: strike.pull ?? ui.pull, strikeOffset: strike.strikeOffset ?? ui.strikeOffset });
   } else if (ui.aim && !placing) {
     drawCue(ctx, cue, ui.angle, ui);
-  } else if (remote) {
+  } else if (remote && !remotePlacing) {
     drawCue(ctx, cue, remote.angle, { pull: remote.pull, remote: true });
   }
   ctx.restore();

@@ -82,7 +82,8 @@ test('плавная интерполяция, 320 мс падение в луз
   assert.equal(sinking.balls.some(b => b.id === 3), false);
   assert.equal(sinking.pockets.length, 1);
   assert.ok(sinking.pockets[0].scale < 1);
-  assert.equal(interpolateShotFrame(frames, events, 360).pockets.length, 0);
+  assert.equal(interpolateShotFrame(frames, events, 349).pockets.length, 1);
+  assert.equal(interpolateShotFrame(frames, events, 350).pockets.length, 0);
 
   const rotations = createBallRotations();
   advanceBallRotations(rotations, [{ id: 0, x: 200, y: 295 }], [{ id: 0, x: 224, y: 307 }], BOARD.radius, 0.25);
@@ -166,4 +167,17 @@ test('PoolAudio уважает mute, громкость, debounce и тест з
   } finally {
     globalThis.foundry = prevFoundry;
   }
+});
+
+test('шар после соударения доигрывает остаток шага вне зависимости от порядка массива, контакт до борта', () => {
+  const cueBall = { id: 0, x: BOARD.right - BOARD.radius * 3 - 4, y: 295, pocketed: false };
+  const objNearRail = { id: 2, x: BOARD.right - BOARD.radius - 0.8, y: 295, pocketed: false };
+  const a = shot([cueBall, objNearRail], 0, 100);
+  const b = shot([objNearRail, cueBall], 0, 100);
+
+  assert.deepEqual(a.balls.sort((x, y) => x.id - y.id), b.balls.sort((x, y) => x.id - y.id));
+  const firstBallIdx = a.events.findIndex(e => e.type === 'ball');
+  const firstObjRailIdx = a.events.findIndex(e => e.type === 'rail' && e.id === 2);
+  assert.ok(firstBallIdx >= 0 && firstObjRailIdx > firstBallIdx);
+  assert.ok(a.events[firstBallIdx].t <= a.events[firstObjRailIdx].t);
 });

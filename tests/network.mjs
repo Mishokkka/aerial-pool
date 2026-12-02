@@ -291,3 +291,44 @@ test('userConnected очищает presence при отключении и fast-
   await assert.rejects(() => get(p2, `manager.action('seat', { tableId: '${id}' })`), /Нет соединения/);
   get(p2, `game.socket.connected = true;`);
 });
+
+test('applyState сохраняет анимацию при изменении другого стола и отменяет при изменении или удалении активного', () => {
+  const { makeClient, get } = makeNetwork();
+  const gm = makeClient(users[0]);
+  const s1 = {
+    revision: 1,
+    tables: {
+      t1: { id: 't1', title: 'A', mode: 'match', seats: ['gm', 'p2'], status: 'playing', shooter: 0, shotCount: 1, updated: 10, balls: [] },
+      t2: { id: 't2', title: 'B', mode: 'match', seats: ['observer', null], status: 'waiting', shooter: 0, shotCount: 0, updated: 10, balls: [] }
+    }
+  };
+  vm.runInContext(`manager.state = ${JSON.stringify(s1)}; manager.open('t1'); manager.app.anim = { frames: [], events: [], duration: 100 };`, gm);
+  let cancels = 0;
+  vm.runInContext(`manager.app.cancelFrame = () => { globalThis.__cancels = (globalThis.__cancels || 0) + 1; manager.app.anim = null; };`, gm);
+
+  // Unrelated table t2 changes: t1 playback MUST stay active!
+  const s2 = structuredClone(s1);
+  s2.revision = 2;
+  s2.tables.t2.seats[1] = 'p2';
+  s2.tables.t2.updated = 20;
+  vm.runInContext(`manager.applyState(${JSON.stringify(s2)});`, gm);
+  cancels = get(gm, `globalThis.__cancels || 0`);
+  assert.equal(cancels, 0);
+  assert.ok(get(gm, `manager.app.anim`), 'Unrelated table update must keep active playback');
+
+  // Rollback/update on active table t1 cancels animation.
+  const s3 = structuredClone(s2);
+  s3.revision = 3;
+  s3.tables.t1.shotCount = 0;
+  s3.tables.t1.updated = 30;
+  vm.runInContext(`manager.applyState(${JSON.stringify(s3)});`, gm);
+  assert.equal(get(gm, `globalThis.__cancels || 0`), 1);
+  assert.equal(get(gm, `manager.app.anim`), null);
+
+  // Removal of active table t1 also cancels animation.
+  const s4 = structuredClone(s3);
+  s4.revision = 4;
+  delete s4.tables.t1;
+  vm.runInContext(`manager.app.anim = { frames: [], events: [], duration: 100 }; manager.applyState(${JSON.stringify(s4)});`, gm);
+  assert.equal(get(gm, `globalThis.__cancels || 0`), 2);
+});

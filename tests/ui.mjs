@@ -256,3 +256,74 @@ test('прямой захват битка с руки перетаскивае�
   assert.equal(localSettings.get('soundVolume'), 35);
   assert.equal(localSettings.get('feltTheme'), 'tournament');
 });
+
+test('тренировка позволяет покинуть стол не-ГМу, syncSettingsFromGame обновляет DOM без re-render, cancelActiveDrag применяет needsRefresh', async () => {
+  const { ctx, state } = setup();
+  await vm.runInContext('manager.open()', ctx);
+  await vm.runInContext('manager.app.clickAction("create-practice", {})', ctx);
+  const practiceId = Object.keys(state.tables)[0];
+  assert.ok(practiceId);
+
+  // Non-GM seated practice player must see the leave button in tableHTML and host leave deletes empty practice table.
+  vm.runInContext(`
+    manager.state.tables['${practiceId}'].seats[0] = 'guest';
+    game.user = game.users.get('guest');
+  `, ctx);
+  const html = vm.runInContext(`manager.app.tableHTML(manager.state.tables['${practiceId}'])`, ctx);
+  assert.match(html, /data-action="leave"/, 'Practice player must see leave button');
+  await vm.runInContext(`game.user = game.users.get('gm'); manager.process({ userId: 'guest', action: 'leave', payload: { tableId: '${practiceId}' } })`, ctx);
+  assert.equal(Object.keys(state.tables).length, 0);
+
+  // Guest can now create a new match table via create button (no leaked practice table).
+  await vm.runInContext('manager.app.clickAction("create", {})', ctx);
+  assert.equal(Object.keys(state.tables).length, 1);
+
+  // syncSettingsFromGame must NOT force render() mid-drag, instead updating DOM controls in place.
+  const domMock = vm.runInContext(`
+    (() => {
+      const range = { value: '80' };
+      const readout = { textContent: '80%' };
+      const checkSound = { checked: true };
+      const swatch = { style: { background: '' } };
+      const btns = [
+        { dataset: { theme: 'emerald' }, classList: { toggle(c, on) { this.active = on; } } },
+        { dataset: { theme: 'burgundy' }, classList: { toggle(c, on) { this.active = on; } } }
+      ];
+      let renders = 0;
+      manager.app.rendered = true;
+      manager.app.render = () => { renders++; return Promise.resolve(manager.app); };
+      manager.app.draw = () => {};
+      manager.app.element = {
+        querySelector: sel => ({
+          '[data-range="soundVolume"]': range,
+          '[data-value="soundVolume"]': readout,
+          '[data-select="sound"]': checkSound,
+          '[data-theme-swatch]': swatch
+        }[sel] ?? null),
+        querySelectorAll: sel => sel === '[data-action="set-theme"]' ? btns : []
+      };
+      return { range, readout, checkSound, btns, getRenders: () => renders };
+    })()
+  `, ctx);
+  await vm.runInContext(`game.settings.set('aerial-pool', 'soundVolume', 45)`, ctx);
+  vm.runInContext(`manager.app.syncSettingsFromGame()`, ctx);
+  assert.equal(domMock.getRenders(), 0);
+  assert.equal(domMock.range.value, '45');
+  assert.equal(domMock.readout.textContent, '45%');
+
+  // cancelActiveDrag with redraw:true consumes needsRefresh via refresh(); redraw:false skips refresh().
+  const dragCheck = vm.runInContext(`
+    (() => {
+      let refreshes = 0;
+      manager.app.refresh = () => { refreshes++; manager.app.needsRefresh = false; };
+      manager.app.needsRefresh = true;
+      manager.app.cancelActiveDrag({ redraw: false });
+      const afterSilent = refreshes;
+      manager.app.cancelActiveDrag();
+      return { afterSilent, afterRedraw: refreshes, remainingFlag: manager.app.needsRefresh };
+    })()
+  `, ctx);
+  assert.equal(dragCheck.afterSilent, 0);
+  assert.equal(dragCheck.afterRedraw, 1);
+  assert.equal(dragCheck.remainingFlag, false);
+});

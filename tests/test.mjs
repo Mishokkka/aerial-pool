@@ -228,6 +228,21 @@ test('недопустимые команды удара отклоняются'
   assert.throws(() => validateShot(t, 'playerA', { angle: 0, power: 200, english: 0, follow: 0 }), /Неверная сила/);
   assert.throws(() => validateShot(t, 'playerA', { angle: 0, power: 2, english: 0, follow: 0 }), /Неверная сила/);
   assert.doesNotThrow(() => validateShot(t, 'playerA', { angle: 0, power: 5, english: 0, follow: 0 }));
+
+  // Foul break without scratch sets ballInHand + placement: 'head'; cue outside head zone must be rejected until placed.
+  const foulBreak = resolveShot(t, simplePhysics(t, { potted: [], breakRails: 2 }));
+  foulBreak.balls.find(b => b.id === 0).x = HEAD_STRING_X + 120;
+  assert.throws(() => validateShot(foulBreak, 'playerB', { angle: 0, power: 50, english: 0, follow: 0 }), /зоне дома/);
+  const placed = setCuePosition(foulBreak, HEAD_SPOT.x, HEAD_SPOT.y);
+  assert.doesNotThrow(() => validateShot(placed, 'playerB', { angle: 0, power: 50, english: 0, follow: 0 }));
+
+  // Normal foul (placement: 'anywhere') allows shooting even if cue came to rest close to an object ball.
+  const normalFoul = { ...foulBreak, placement: 'anywhere' };
+  const cue = normalFoul.balls.find(b => b.id === 0);
+  const obj = normalFoul.balls.find(b => b.id === 1 && !b.pocketed);
+  cue.x = obj.x - (BOARD.radius * 2 + 0.1);
+  cue.y = obj.y;
+  assert.doesNotThrow(() => validateShot(normalFoul, 'playerB', { angle: 0, power: 40, english: 0, follow: 0 }));
 });
 
 test('физика: плотный удар по пирамиде, шаровые координаты и кадры корректны', () => {

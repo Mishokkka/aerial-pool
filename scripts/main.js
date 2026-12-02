@@ -147,8 +147,20 @@ class PoolManager {
     if (!state || !state.tables || !Number.isInteger(state.revision)) return;
     const currentRevision = this.state?.revision ?? -1;
     if (state.revision < currentRevision) return;
+    const activeTableId = this.app?.tableId;
     if (state.revision > currentRevision && this.app?.anim) {
-      this.app.cancelFrame();
+      const prevTable = activeTableId ? this.state?.tables?.[activeTableId] : null;
+      const nextTable = activeTableId ? state.tables?.[activeTableId] : null;
+      const invalidated = !nextTable
+        || (prevTable && (
+          nextTable.shotCount !== prevTable.shotCount
+          || nextTable.status !== prevTable.status
+          || nextTable.shooter !== prevTable.shooter
+          || nextTable.updated !== prevTable.updated
+          || nextTable.seats?.[0] !== prevTable.seats?.[0]
+          || nextTable.seats?.[1] !== prevTable.seats?.[1]
+        ));
+      if (invalidated) this.app.cancelFrame();
     }
     this.state = state;
     this.app?.refresh();
@@ -402,12 +414,16 @@ class PoolManager {
       const idx = table.seats.indexOf(target);
       if (idx < 0) throw new Error('Игрок не найден за столом');
       table.seats[idx] = null;
-      table.status = 'waiting';
-      table.winner = null;
-      table.lastEvent = null;
-      table.lastMessage = table.mode === 'practice'
-        ? 'Место освобождено.'
-        : 'Место освобождено. Для новой партии соберите двух игроков.';
+      if (table.mode === 'practice' && table.seats.every(s => !s)) {
+        delete state.tables[table.id];
+      } else {
+        table.status = 'waiting';
+        table.winner = null;
+        table.lastEvent = null;
+        table.lastMessage = table.mode === 'practice'
+          ? 'Место освобождено.'
+          : 'Место освобождено. Для новой партии соберите двух игроков.';
+      }
     } else if (action === 'start') {
       if (table.status === 'playing' && !user.isGM && table.mode !== 'practice') {
         throw new Error('Текущую партию может прервать только ГМ');
@@ -544,8 +560,35 @@ class PoolWindow extends WINDOW {
     this.guides = Boolean(getSetting('showGuides', this.guides));
     this.autoResetSpin = Boolean(getSetting('autoResetSpin', this.autoResetSpin));
     this.configureAudio();
+    this.syncSettingsDOM();
     this.draw();
-    if (this.rendered) void this.render({ force: true });
+  }
+
+  syncSettingsDOM() {
+    const root = this.element;
+    if (!root?.querySelector) return;
+    const icon = root.querySelector('[data-sound-icon]');
+    if (icon) icon.textContent = this.sounds ? '🔊' : '🔇';
+    for (const [sel, val] of [
+      ['[data-select="sound"]', this.sounds],
+      ['[data-select="uiSounds"]', this.uiSounds],
+      ['[data-select="stereo"]', this.stereoSound],
+      ['[data-select="guides"]', this.guides],
+      ['[data-select="autoResetSpin"]', this.autoResetSpin]
+    ]) {
+      const box = root.querySelector(sel);
+      if (box) box.checked = val;
+    }
+    const range = root.querySelector('[data-range="soundVolume"]');
+    if (range && Number(range.value) !== this.soundVolume) range.value = String(this.soundVolume);
+    const out = root.querySelector('[data-value="soundVolume"]');
+    if (out) out.textContent = `${this.soundVolume}%`;
+    const swatch = root.querySelector('[data-theme-swatch]');
+    const theme = FELT_THEMES[this.feltTheme] ?? FELT_THEMES.emerald;
+    if (swatch) swatch.style.background = theme.swatch;
+    for (const btn of root.querySelectorAll?.('[data-action="set-theme"]') ?? []) {
+      btn.classList.toggle('ap-swatch-active', btn.dataset.theme === this.feltTheme);
+    }
   }
 
   configureAudio() {
@@ -1175,7 +1218,7 @@ class PoolWindow extends WINDOW {
         ? `<button data-action="start" class="ap-primary" ${!hostReady ? 'disabled' : ''}>${table.status === 'waiting' ? 'Начать партию' : 'Новая партия'}</button>` : '',
       practice && (seat >= 0 || game.user?.isGM)
         ? `<button data-action="rerack" class="ap-primary" ${!hostReady ? 'disabled' : ''}>Новая пирамида</button>` : '',
-      !practice && seat >= 0
+      seat >= 0
         ? `<button data-action="leave" class="ap-quiet" ${!hostReady ? 'disabled' : ''}>Покинуть</button>` : '',
       game.user?.isGM
         ? `<button data-action="remove" class="ap-danger" ${!hostReady ? 'disabled' : ''}>Удалить</button>` : ''
@@ -1201,6 +1244,9 @@ class PoolWindow extends WINDOW {
           <div class="ap-victory-btns">
             ${(seat >= 0 || game.user?.isGM)
               ? `<button class="ap-primary" data-action="${practice ? 'rerack' : 'start'}" ${!hostReady ? 'disabled' : ''}>${practice ? 'Новая пирамида' : 'Реванш'}</button>`
+              : ''}
+            ${practice && seat >= 0
+              ? `<button class="ap-quiet" data-action="leave" ${!hostReady ? 'disabled' : ''}>Покинуть</button>`
               : ''}
             <button class="ap-quiet" data-action="back">К списку столов</button>
           </div>
@@ -1636,7 +1682,10 @@ class PoolWindow extends WINDOW {
     this.draggingCueBall = false;
     this.cuePreview = null;
     this.updatePowerUI();
-    if (redraw) this.draw();
+    if (redraw) {
+      if (this.needsRefresh) this.refresh();
+      else this.draw();
+    }
   }
 
   setPullDistance(rawPull) {
